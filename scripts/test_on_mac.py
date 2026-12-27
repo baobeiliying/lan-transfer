@@ -176,7 +176,7 @@ time.sleep(7); shot("5_正在传"); c.kill(); c.wait(); time.sleep(6); shot("6_�
 r = sh("curl", "-s", "-C", "-", "-o", "/tmp/part", base() + enc(APK)); check("中断后接着下", sha(Path("/tmp/part").read_bytes()) == sha(data)); time.sleep(1.2); shot("7_续传完成")
 
 # 6 深色
-quit_app(); sh("defaults", "write", "-g", "AppleInterfaceStyle", "Dark"); launch(auto=True); wait(up)
+quit_app(); osa('tell application "System Events" to tell appearance preferences to set dark mode to true'); launch(auto=True); wait(up)
 c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
 
 # 7 关窗口就停

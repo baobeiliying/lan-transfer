@@ -16,6 +16,7 @@ struct ContentView: View {
             }
             .navigationTitle("局域快传")
             .toolbar { UnifiedToolbarAnchor() }
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
         .frame(minWidth: 760, minHeight: 520)
@@ -54,6 +55,13 @@ struct ContentView: View {
     }
 }
 
+private extension View {
+    /// 不要系统在标题栏下面垫的那层底色，左栏从上到下一个颜色
+    @ViewBuilder func plainTopEdge() -> some View {
+        if #available(macOS 26, *) { scrollEdgeEffectHidden(true, for: .top) } else { self }
+    }
+}
+
 /// 工具栏里要有东西，系统才会用大标题栏、让左栏一直通到窗口顶部；这里放一个看不见的。
 private struct UnifiedToolbarAnchor: ToolbarContent {
     var body: some ToolbarContent {
@@ -83,6 +91,7 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .plainTopEdge()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { model.pickFiles() } label: {
                 Label("添加文件…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
