@@ -91,6 +91,7 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden) // 列表不垫底色，左栏从上到下一个颜色
         .plainTopEdge()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { model.pickFiles() } label: {
