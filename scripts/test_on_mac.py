@@ -29,11 +29,10 @@ def wait(f, s=12):
         time.sleep(.25)
     return False
 
-def launch(auto=False, dark=False):
+def launch(auto=False):
     a = ["open", "-n", "--env", f"LANTRANSFER_HOME={HOME}"]
     if auto: a += ["--env", "LANTRANSFER_AUTOSTART=1"]
     a.append(str(APP))
-    if dark: a += ["--args", "-AppleInterfaceStyle", "Dark"]
     r = sh(*a); print("   open:", r.returncode, r.stderr.strip())
     wait(running); time.sleep(2.5)
     osa('tell application "System Events" to set frontmost of process "LanTransfer" to true'); time.sleep(.6)
@@ -54,7 +53,7 @@ for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! 
 
 def shot(name):
     w = window_id()
-    r = sh("screencapture", "-x", *(["-l", w] if w else []), str(OUT / f"{name}.png"))
+    r = sh("screencapture", "-x", *(["-o", "-l", w] if w else []), str(OUT / f"{name}.png"))
     print("   截图", name, "窗口", w or "没找到，截全屏", r.stderr.strip())
 
 def lan_ip():
@@ -88,37 +87,39 @@ quit_app(); (FILES / "pasted.apk").unlink(missing_ok=True)
 
 # 3 放好文件，关着
 (FILES / APK).write_bytes(data); launch(); shot("2_放入文件")
+Path("/tmp/ax.swift").write_text('''import AppKit
+import ApplicationServices
+let args = CommandLine.arguments
+guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == "局域快传" || $0.executableURL?.lastPathComponent == "LanTransfer" }) else { print("软件没在运行"); exit(1) }
+func attr(_ e: AXUIElement, _ n: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, n as CFString, &v); return v }
+func words(_ e: AXUIElement) -> String { ["AXTitle", "AXDescription", "AXValue", "AXIdentifier"].compactMap { attr(e, $0).map { "\\($0)" } }.joined(separator: "|") }
+func frame(_ e: AXUIElement) -> CGRect { var p = CGPoint.zero, s = CGSize.zero
+  if let v = attr(e, "AXPosition") { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+  if let v = attr(e, "AXSize") { AXValueGetValue(v as! AXValue, .cgSize, &s) }
+  return CGRect(origin: p, size: s) }
+var all: [(AXUIElement, String, String)] = []
+func walk(_ e: AXUIElement, _ depth: Int) { if depth > 40 { return }
+  all.append((e, attr(e, "AXRole") as? String ?? "", words(e)))
+  for c in attr(e, "AXChildren") as? [AXUIElement] ?? [] { walk(c, depth + 1) } }
+let root = AXUIElementCreateApplication(app.processIdentifier)
+for _ in 0..<8 { all = []; for w in attr(root, "AXWindows") as? [AXUIElement] ?? [] { walk(w, 0) }
+  if args[1] == "dump" || all.contains(where: { $0.1 == args[1] && (args.count < 3 || $0.2.contains(args[2])) }) { break }; usleep(400000) }
+if args[1] == "dump" { for a in all { print(a.1, a.2, frame(a.0)) }; exit(0) }
+guard let hit = all.first(where: { $0.1 == args[1] && (args.count < 3 || $0.2.contains(args[2])) }) else { print("没找到，共", all.count, "个控件", AXIsProcessTrusted()); exit(1) }
+let f = frame(hit.0), at = CGPoint(x: f.midX, y: f.midY)
+for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)!.post(tap: .cghidEventTap); usleep(120000) }
+print("点了", hit.2, f)''')
+print(sh("swiftc", "/tmp/ax.swift", "-o", "/tmp/ax").stderr[-600:])
 def press(role, words=()):
-    """在窗口里找到控件并点一下，返回控件的状态值"""
-    cond = " or ".join(f'd contains "{w}"' for w in words) or "true"
-    return osa(f'''tell application "System Events" to tell process "LanTransfer"
-  repeat with e in (entire contents of window 1)
-    try
-      if role of e is "{role}" then
-        set d to ""
-        try
-          set d to d & (description of e)
-        end try
-        try
-          set d to d & (title of e)
-        end try
-        try
-          set d to d & (name of e)
-        end try
-        if {cond} then
-          click e
-          return "点了 " & d
-        end if
-      end if
-    end try
-  end repeat
-  return "没找到"
-end tell''')
+    """找到控件，用鼠标点一下"""
+    return sh("/tmp/ax", role, *words).stdout.strip()
+print(sh("/tmp/ax", "dump").stdout[:3500])
 print("  ", press("AXButton", ["开启"])); check("点“开启”能打开", wait(up, 6)); time.sleep(.8)
 print("  ", press("AXCheckBox")); check("点开关能关闭", wait(lambda: not up(), 6)); time.sleep(.8)
 print("  ", press("AXCheckBox")); check("再点开关能打开", wait(up, 6)); time.sleep(.8)
 c = subprocess.Popen(["curl", "-s", "--limit-rate", "3M", "-o", "/tmp/part0", base() + "/d/" + APK]); time.sleep(3)
-print("  ", press("AXCheckBox")); time.sleep(1.5); check("下载中关闭会先问一句", up()); shot("9_下载中关闭"); c.kill(); c.wait()
+print("  ", press("AXCheckBox")); time.sleep(1.5); check("下载中关闭会先问一句", up()); sh("screencapture", "-x", str(OUT / "9_下载中关闭.png"))
+print("  ", press("AXButton", ["停止传输"])); check("确认后停止", wait(lambda: not up(), 5) and c.wait() != 0)
 quit_app(); check("退出后就访问不到", not up())
 
 # 3b 从桌面拖文件进来
@@ -175,7 +176,7 @@ time.sleep(7); shot("5_正在传"); c.kill(); c.wait(); time.sleep(6); shot("6_�
 r = sh("curl", "-s", "-C", "-", "-o", "/tmp/part", base() + enc(APK)); check("中断后接着下", sha(Path("/tmp/part").read_bytes()) == sha(data)); time.sleep(1.2); shot("7_续传完成")
 
 # 6 深色
-quit_app(); launch(auto=True, dark=True); wait(up)
+quit_app(); sh("defaults", "write", "-g", "AppleInterfaceStyle", "Dark"); launch(auto=True); wait(up)
 c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
 
 # 7 关窗口就停

@@ -7,16 +7,18 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             Sidebar()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 340)
+                .frame(minWidth: 250)
                 .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(min: 250, ideal: 260, max: 360)
         } detail: {
             Group {
                 if model.files.isEmpty && !model.isOn { EmptyState() } else { SharingView() }
             }
             .navigationTitle("局域快传")
+            .toolbar { UnifiedToolbarAnchor() }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
-        .frame(minWidth: 720, minHeight: 520)
+        .frame(minWidth: 760, minHeight: 520)
         .dropDestination(for: URL.self) { urls, _ in
             model.add(urls)
             return true
@@ -48,7 +50,20 @@ struct ContentView: View {
         }
         .font(.caption).foregroundStyle(.secondary)
         .padding(.horizontal, 24).padding(.vertical, 10)
+        .background(.background)
     }
+}
+
+/// 工具栏里要有东西，系统才会用大标题栏、让左栏一直通到窗口顶部；这里放一个看不见的。
+private struct UnifiedToolbarAnchor: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .primaryAction) { anchor }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) { anchor }
+        }
+    }
+    private var anchor: some View { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
 }
 
 // MARK: 左边：文件
@@ -212,7 +227,7 @@ private struct TransferRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon.0).font(.title3).symbolRenderingMode(.multicolor).foregroundStyle(icon.1)
+            Image(systemName: icon.0).font(.title3).symbolRenderingMode(.palette).foregroundStyle(.white, icon.1)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(item.name).lineLimit(1).truncationMode(.middle)
@@ -246,10 +261,10 @@ private struct TransferRow: View {
 private struct DropHint: View {
     var body: some View {
         ZStack {
-            Rectangle().fill(.background.opacity(0.85))
+            Rectangle().fill(.background.opacity(0.96)).ignoresSafeArea()
             RoundedRectangle(cornerRadius: 16).strokeBorder(.tint, style: .init(lineWidth: 2, dash: [8, 6])).padding(14)
             Text("松手就放进来").font(.title2.weight(.semibold))
         }
-        .ignoresSafeArea().allowsHitTesting(false)
+        .allowsHitTesting(false)
     }
 }
