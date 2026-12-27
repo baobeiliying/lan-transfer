@@ -24,7 +24,7 @@ struct HelpView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 650)
     }
 
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {

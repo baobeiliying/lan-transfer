@@ -217,7 +217,7 @@ r = sh("curl", "-s", "-C", "-", "-o", "/tmp/part", base() + enc(APK)); check("�
 
 # 6 深色
 quit_app(); osa('tell application "System Events" to tell appearance preferences to set dark mode to true'); launch(auto=True); wait(up)
-c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
+c = subprocess.Popen(["curl", "-s", "--limit-rate", "2M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
 
 # 7 下载中关窗口、退出：先问一句
 time.sleep(.5); key("w"); time.sleep(1.5)
