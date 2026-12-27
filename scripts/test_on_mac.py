@@ -147,6 +147,46 @@ send(.leftMouseDragged, a[2] + 2, a[3] + 2); usleep(400000); send(.leftMouseUp, 
 else: check("拿到桌面图标位置", False)
 quit_app(); desk.unlink(); (FILES / APK).write_bytes(data)
 
+# 3c 移除、撤销、重做
+key = lambda k, mods="command down": osa(f'tell application "System Events" to keystroke "{k}" using {{{mods}}}')
+launch(); there = lambda: (FILES / APK).exists()
+print("  ", press("AXStaticText", [APK])); time.sleep(.5)
+osa('tell application "System Events" to key code 51'); check("按删除键移除文件", wait(lambda: not there(), 4)); shot("11_移除后")
+key("z"); check("Command+Z 撤销", wait(there, 4) and (FILES / APK).stat().st_size == len(data))
+key("z", "command down, shift down"); check("重做", wait(lambda: not there(), 4))
+key("z"); check("再撤销", wait(there, 4))
+
+# 3d 右上角的 ＋，在选文件窗口里真的选一个
+(src / "picked.apk").write_bytes(b"k" * 6000)
+print("  ", press("AXButton", ["添加文件"])); time.sleep(2); sh("screencapture", "-x", str(OUT / "12_选文件窗口.png"))
+key("g", "command down, shift down"); time.sleep(1.2)
+osa(f'tell application "System Events" to keystroke "{src}/picked.apk"'); time.sleep(1)
+osa('tell application "System Events" to key code 36'); time.sleep(1.5); osa('tell application "System Events" to key code 36')
+check("点 ＋ 选文件添加", wait(lambda: (FILES / "picked.apk").read_bytes() == b"k" * 6000, 6)); (FILES / "picked.apk").unlink(missing_ok=True)
+
+# 3e 拖文件夹会说明原因；关于；帮助
+osa(f'set the clipboard to (POSIX file "{src}")'); key("v"); time.sleep(1.2)
+check("添加文件夹时弹窗写明原因", "不能添加整个文件夹" in sh("/tmp/ax", "dump").stdout); sh("screencapture", "-x", str(OUT / "13_弹窗.png"))
+osa('tell application "System Events" to key code 36'); time.sleep(1)
+def menu(top, item): return osa(f'tell application "System Events" to tell process "LanTransfer" to click menu item "{item}" of menu "{top}" of menu bar 1')
+def menu_n(n, item): return osa(f'tell application "System Events" to tell process "LanTransfer" to click menu item "{item}" of menu 1 of menu bar item {n} of menu bar 1')
+menu_n(2, "关于局域快传"); time.sleep(1.5); d = sh("/tmp/ax", "dump").stdout
+check("版本号在“关于”里", "1.2" in d, [l for l in d.splitlines() if "1.2" in l][:2]); sh("screencapture", "-x", str(OUT / "14_关于.png")); key("w"); time.sleep(.8)
+check("关掉“关于”，软件还在", running())
+last = osa('tell application "System Events" to tell process "LanTransfer" to count menu bar items of menu bar 1')
+menu_n(last, "局域快传使用说明"); time.sleep(1.8); check("使用说明能打开", "平板打不开网页" in sh("/tmp/ax", "dump").stdout); sh("screencapture", "-x", str(OUT / "15_使用说明.png")); key("w"); time.sleep(.8)
+check("关掉使用说明，软件还在", running())
+check("窗口里不再显示版本号", "版本" not in sh("/tmp/ax", "dump").stdout)
+quit_app()
+
+# 3f 网络变化：临时加一个地址再去掉
+launch(auto=True); wait(up)
+card = sh("sh", "-c", "route -n get default | awk '/interface:/{print $2}'").stdout.strip()
+sh("sudo", "ifconfig", card, "alias", "192.168.77.5", "255.255.255.0"); time.sleep(2)
+two = sh("/tmp/ax", "dump").stdout; check("多了一个网络，出现选择框", "AXPopUpButton" in two); shot("16_两个网络")
+sh("sudo", "ifconfig", card, "-alias", "192.168.77.5"); time.sleep(2)
+check("网络没了，选择框自动消失", "AXPopUpButton" not in sh("/tmp/ax", "dump").stdout and up()); quit_app()
+
 # 4 打开后下载
 (FILES / ODD).write_bytes(b"x" * 7000); launch(auto=True)
 check("端口 8000 可以访问", wait(up)); time.sleep(1); shot("3_已开启")
@@ -179,10 +219,15 @@ r = sh("curl", "-s", "-C", "-", "-o", "/tmp/part", base() + enc(APK)); check("�
 quit_app(); osa('tell application "System Events" to tell appearance preferences to set dark mode to true'); launch(auto=True); wait(up)
 c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
 
-# 7 关窗口就停
-osa('tell application "System Events" to keystroke "w" using command down')
-check("关窗口后软件退出、传输停止", wait(lambda: not running(), 6) and not up()); c.wait()
+# 7 下载中关窗口、退出：先问一句
+time.sleep(.5); key("w"); time.sleep(1.5)
+check("下载中关窗口会先问", running() and up() and "确定要退出" in sh("/tmp/ax", "dump").stdout); sh("screencapture", "-x", str(OUT / "17_下载中关窗口.png"))
+print("  ", press("AXButton", ["继续传"])); time.sleep(1); check("选继续传就接着下", running() and up() and c.poll() is None)
+key("q"); time.sleep(1.5); check("下载中按 Command+Q 也先问", running() and up())
+print("  ", press("AXButton", ["停止并退出"])); check("确认后退出，传输停止", wait(lambda: not running(), 6) and not up()); c.wait()
 check("没下完的确实断了", Path("/tmp/part2").stat().st_size < len(data)); quit_app()
+osa('tell application "System Events" to tell appearance preferences to set dark mode to false')
+launch(auto=True); check("重新打开正常", wait(up)); key("w"); check("没在下载时关窗口直接退出", wait(lambda: not running(), 6) and not up()); quit_app()
 
 # 8 端口被占
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 8000)); s.listen()

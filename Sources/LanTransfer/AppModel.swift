@@ -2,8 +2,23 @@ import AppKit
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
+struct Problem {
+    let title: String
+    let detail: String
+}
+
 @MainActor
 final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    /// 平板还在下载时，要先问一句的两种情况
+    enum StopRequest { case turnOff, quit }
+
+    private struct Removed {
+        let name: String
+        let stash: URL
+    }
+
     @Published private(set) var files: [SharedFile] = []
     @Published private(set) var isOn = false
     @Published private(set) var starting = false
@@ -14,26 +29,29 @@ final class AppModel: ObservableObject {
     @Published private(set) var qr: CGImage?
     @Published var chosenIP = "" { didSet { refresh() } }
     @Published var selection: SharedFile.ID?
-    @Published var problem: String?
-    @Published var confirmStop = false
+    @Published var problem: Problem?
+    @Published var stopRequest: StopRequest?
+    @Published private var undoList: [Removed] = []
+    @Published private var redoList: [String] = []
 
-    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     private let server = FileServer()
     private let folder: URL
+    private let stashFolder: URL
     private var timer: Timer?
     private var qrText = ""
     private var awake: NSObjectProtocol?
     private var noticeCount = 0
 
-    init() {
+    private init() {
         let env = ProcessInfo.processInfo.environment
         let base = env["LANTRANSFER_HOME"].map { URL(fileURLWithPath: $0) } // 自动测试用
             ?? URL.applicationSupportDirectory.appending(path: "LanTransfer")
         folder = base.appending(path: "files")
+        stashFolder = base.appending(path: "removed") // 移除的先放这里，能撤销；下次打开时清掉
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            problem = "没法建立存放文件的文件夹：\(error.localizedDescription)"
+            problem = Problem(title: "没法保存文件", detail: "建不了存放文件的文件夹：\(error.localizedDescription)")
         }
         removeLeftovers()
         reload()
@@ -76,7 +94,7 @@ final class AppModel: ObservableObject {
         if snap != live { live = snap }
         if isOn, snap.port == nil {
             setOff()
-            problem = "传输意外停止了，请重新打开开关。"
+            problem = Problem(title: "传输意外停止了", detail: "请重新打开开关，平板再点一次下载。")
         }
         let text = address.map { "http://\($0)" } ?? ""
         if text != qrText {
@@ -88,7 +106,7 @@ final class AppModel: ObservableObject {
     // MARK: 开关
 
     func setSharing(_ on: Bool) {
-        if on { turnOn() } else if busy { confirmStop = true } else { turnOff() }
+        if on { turnOn() } else if busy { stopRequest = .turnOff } else { turnOff() }
     }
 
     private func turnOn() {
@@ -104,7 +122,7 @@ final class AppModel: ObservableObject {
                         // 开着的时候不让 Mac 自动睡眠，也不让系统给后台软件降速
                         self.awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "正在给平板传文件")
                     case .failure(let e):
-                        self.problem = "打不开传输：\(e.localizedDescription)"
+                        self.problem = Problem(title: "传输没有打开", detail: e.localizedDescription)
                     }
                     self.refresh()
                 }
@@ -116,6 +134,19 @@ final class AppModel: ObservableObject {
         server.stop()
         setOff()
         refresh()
+    }
+
+    /// 能不能马上退出。平板还在下载就先问一句，返回 false。
+    func canQuitNow() -> Bool {
+        refresh()
+        guard isOn, busy else { return true }
+        stopRequest = .quit
+        return false
+    }
+
+    func confirmStop(_ request: StopRequest) {
+        turnOff()
+        if request == .quit { DispatchQueue.main.async { NSApp.terminate(nil) } }
     }
 
     private func setOff() {
@@ -144,20 +175,24 @@ final class AppModel: ObservableObject {
         let usable = urls.filter { u in
             u.isFileURL && (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true
         }
-        if usable.count < urls.count { problem = "不能添加整个文件夹，请选里面的文件。" }
+        if usable.count < urls.count { problem = Problem(title: "不能添加整个文件夹", detail: "请打开文件夹，选里面的文件。") }
         guard !usable.isEmpty else { return }
         let folder = folder
         adding += 1
         Task {
             let result = await Task.detached { Self.copy(usable, into: folder) }.value
             adding -= 1
+            // 同名的已经换成新文件，就不能再把旧的撤销回来了
+            let names = Set(usable.map(\.lastPathComponent))
+            undoList.removeAll { names.contains($0.name) }
+            redoList = []
             reload()
             if let e = result.error { problem = e } else if result.replaced > 0 { say("同名文件已换成新的") }
         }
     }
 
     /// 复制一份再用，原文件不动。先复制成临时文件，完整了再换上。
-    nonisolated private static func copy(_ urls: [URL], into folder: URL) -> (replaced: Int, error: String?) {
+    nonisolated private static func copy(_ urls: [URL], into folder: URL) -> (replaced: Int, error: Problem?) {
         let fm = FileManager.default
         var replaced = 0
         for u in urls {
@@ -174,20 +209,58 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 try? fm.removeItem(at: temp)
-                return (replaced, "“\(u.lastPathComponent)”没有添加成功：\(error.localizedDescription)")
+                return (replaced, Problem(title: "“\(u.lastPathComponent)”没有添加成功", detail: error.localizedDescription))
             }
         }
         return (replaced, nil)
     }
 
     func remove(_ name: SharedFile.ID) {
-        do { try FileManager.default.removeItem(at: folder.appending(path: name)) } catch {
-            problem = "移除不了：\(error.localizedDescription)"
+        redoList = []
+        if takeAway(name) { say("已移除，按 ⌘Z 可以撤销") }
+    }
+
+    private func takeAway(_ name: String) -> Bool {
+        let fm = FileManager.default
+        let stash = stashFolder.appending(path: UUID().uuidString)
+        do {
+            try fm.createDirectory(at: stashFolder, withIntermediateDirectories: true)
+            try fm.moveItem(at: folder.appending(path: name), to: stash)
+            undoList.append(Removed(name: name, stash: stash))
+            if selection == name { selection = nil }
+            reload()
+            return true
+        } catch {
+            problem = Problem(title: "“\(name)”移除不了", detail: error.localizedDescription)
+            reload()
+            return false
         }
-        reload()
+    }
+
+    var undoTitle: String { undoList.last.map { "撤销移除“\($0.name)”" } ?? "撤销" }
+    var redoTitle: String { redoList.last.map { "重做移除“\($0)”" } ?? "重做" }
+    var canUndo: Bool { !undoList.isEmpty }
+    var canRedo: Bool { !redoList.isEmpty }
+
+    func undo() {
+        guard let last = undoList.popLast() else { return }
+        do {
+            try FileManager.default.moveItem(at: last.stash, to: folder.appending(path: last.name))
+            redoList.append(last.name)
+            reload()
+            selection = last.name
+        } catch {
+            problem = Problem(title: "“\(last.name)”没有恢复", detail: error.localizedDescription)
+        }
+    }
+
+    func redo() {
+        guard let name = redoList.popLast() else { return }
+        _ = takeAway(name)
     }
 
     private func removeLeftovers() {
+        try? FileManager.default.removeItem(at: stashFolder)
         let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for u in all where u.lastPathComponent.hasPrefix(".part-") { try? FileManager.default.removeItem(at: u) }
     }

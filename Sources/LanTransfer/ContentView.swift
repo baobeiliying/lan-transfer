@@ -15,11 +15,16 @@ struct ContentView: View {
                 if model.files.isEmpty && !model.isOn { EmptyState() } else { SharingView() }
             }
             .navigationTitle("局域快传")
-            .toolbar { UnifiedToolbarAnchor() }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { model.pickFiles() } label: { Label("添加文件…", systemImage: "plus") }
+                        .help("添加文件（⌘O）")
+                }
+            }
             .toolbarBackground(.hidden, for: .windowToolbar)
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 760, minHeight: 620)
         .dropDestination(for: URL.self) { urls, _ in
             model.add(urls)
             return true
@@ -34,22 +39,24 @@ struct ContentView: View {
         }
         .animation(.easeOut(duration: 0.15), value: dropping)
         .animation(.easeOut(duration: 0.2), value: model.notice)
-        .alert("局域快传", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
+        .alert(model.problem?.title ?? "", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }), presenting: model.problem) { _ in
             Button("好") {}
-        } message: { Text(model.problem ?? "") }
-        .confirmationDialog("平板还在下载，确定要停止吗？", isPresented: $model.confirmStop) {
-            Button("停止传输", role: .destructive) { model.turnOff() }
+        } message: { Text($0.detail) }
+        .confirmationDialog(
+            model.stopRequest == .quit ? "平板还在下载，确定要退出吗？" : "平板还在下载，确定要停止吗？",
+            isPresented: Binding(get: { model.stopRequest != nil }, set: { if !$0 { model.stopRequest = nil } }),
+            presenting: model.stopRequest
+        ) { request in
+            Button(request == .quit ? "停止并退出" : "停止传输", role: .destructive) { model.confirmStop(request) }
             Button("继续传", role: .cancel) {}
-        } message: { Text("停止后，没下完的文件要在平板上重新下载。") }
+        } message: { _ in Text("停止后，没下完的文件要在平板上重新下载。") }
+        .background(WindowCloseGuard())
     }
 
     private var footer: some View {
-        HStack {
-            Text("关掉窗口，传输也会一起停止")
-            Spacer()
-            Text("版本 \(model.version)")
-        }
-        .font(.caption).foregroundStyle(.secondary)
+        Text("关掉窗口，传输也会一起停止")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.caption).foregroundStyle(Color.note)
         .padding(.horizontal, 24).padding(.vertical, 10)
         .background(.background)
     }
@@ -62,16 +69,16 @@ private extension View {
     }
 }
 
-/// 工具栏里要有东西，系统才会用大标题栏、让左栏一直通到窗口顶部；这里放一个看不见的。
-private struct UnifiedToolbarAnchor: ToolbarContent {
-    var body: some ToolbarContent {
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .primaryAction) { anchor }.sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .primaryAction) { anchor }
+extension Color {
+    /// 说明文字的颜色。系统自带的灰在浅色模式下偏淡，这里调深，对比度到 4.5 以上。
+    static let note = Color(nsColor: NSColor(name: nil) { look in
+        switch look.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+        case .darkAqua: NSColor(white: 0.72, alpha: 1)
+        case .accessibilityHighContrastDarkAqua: NSColor(white: 0.88, alpha: 1)
+        case .accessibilityHighContrastAqua: NSColor(white: 0.18, alpha: 1)
+        default: NSColor(white: 0.34, alpha: 1)
         }
-    }
-    private var anchor: some View { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+    })
 }
 
 // MARK: 左边：文件
@@ -81,24 +88,20 @@ private struct Sidebar: View {
 
     var body: some View {
         List(selection: $model.selection) {
-            Section("要传的文件") {
+            Section {
                 ForEach(model.files) { FileRow(file: $0) }
                 if model.adding > 0 {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在添加…") }.foregroundStyle(.secondary)
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在添加…") }.foregroundStyle(Color.note)
                 } else if model.files.isEmpty {
-                    Text("还没有文件").foregroundStyle(.secondary)
+                    Text("还没有文件").foregroundStyle(Color.note)
                 }
+            } header: {
+                Text("要传的文件").foregroundStyle(Color.note)
             }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden) // 列表不垫底色，左栏从上到下一个颜色
         .plainTopEdge()
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button { model.pickFiles() } label: {
-                Label("添加文件…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-            }
-            .buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 14)
-        }
     }
 }
 
@@ -112,10 +115,10 @@ private struct FileRow: View {
             DocumentIcon(text: file.ext)
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                Text(file.sizeText).font(.caption).foregroundStyle(.secondary)
+                Text(file.sizeText).font(.caption).foregroundStyle(Color.note)
             }
             Spacer(minLength: 0)
-            Button { model.remove(file.id) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+            Button { model.remove(file.id) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.note).frame(width: 22, height: 22).contentShape(.rect) }
                 .buttonStyle(.plain).opacity(hovering ? 1 : 0)
                 .help("移除，不影响原文件").accessibilityLabel("移除 \(file.name)")
         }
@@ -131,7 +134,7 @@ private struct DocumentIcon: View {
     var body: some View {
         Image(systemName: "doc")
             .resizable().scaledToFit().fontWeight(.light)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.note)
             .frame(width: 30, height: 36)
             .overlay { Text(text).font(.system(size: 8, weight: .bold)).foregroundStyle(.tint).offset(y: 5) }
             .accessibilityHidden(true)
@@ -147,7 +150,7 @@ private struct EmptyState: View {
         VStack(spacing: 6) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 120, height: 120).accessibilityHidden(true)
             Text("把 APK 拖到这里").font(.title.weight(.semibold))
-            Text("平板和 Mac 连同一个 WiFi，扫码就能下载").foregroundStyle(.secondary)
+            Text("平板和 Mac 连同一个 WiFi，扫码就能下载").foregroundStyle(Color.note)
             Button("选择文件…") { model.pickFiles() }
                 .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 12)
             HStack(alignment: .top, spacing: 28) {
@@ -161,7 +164,7 @@ private struct EmptyState: View {
     private func step(_ n: Int, _ text: String) -> some View {
         VStack(spacing: 6) {
             Text("\(n)").font(.callout.weight(.semibold)).frame(width: 24, height: 24).background(.quaternary, in: .circle)
-            Text(text).font(.callout).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(Color.note)
         }
         .accessibilityElement(children: .combine)
     }
@@ -177,7 +180,7 @@ private struct SharingView: View {
             Section {
                 Toggle(isOn: Binding(get: { model.isOn }, set: { model.setSharing($0) })) {
                     Text("允许平板下载")
-                    Text(model.statusText)
+                    Text(model.statusText).foregroundStyle(Color.note)
                 }
                 .toggleStyle(.switch).controlSize(.large)
                 .disabled(!model.isOn && !model.canTurnOn)
@@ -199,7 +202,7 @@ private struct SharingView: View {
                     .accessibilityElement().accessibilityLabel("下载地址二维码")
                 VStack(alignment: .leading, spacing: 4) {
                     Text("用平板扫码").font(.title3.weight(.semibold))
-                    Text("或在平板浏览器里输入这个地址").foregroundStyle(.secondary)
+                    Text("或在平板浏览器里输入这个地址").foregroundStyle(Color.note)
                     HStack {
                         Text(address).font(.system(.title3, design: .monospaced).weight(.semibold)).textSelection(.enabled)
                             .lineLimit(1).minimumScaleFactor(0.7)
@@ -212,7 +215,7 @@ private struct SharingView: View {
                             ForEach(model.addresses) { Text("\($0.label)  \($0.ip)").tag($0.ip) }
                         }
                     }
-                    Text("平板要和这台 Mac 连同一个网络").font(.callout).foregroundStyle(.secondary)
+                    Text("平板要和这台 Mac 连同一个网络").font(.callout).foregroundStyle(Color.note)
                 }
             }
             .padding(.vertical, 8)
@@ -221,7 +224,7 @@ private struct SharingView: View {
                 Image(systemName: model.addresses.isEmpty ? "wifi.slash" : "qrcode")
                     .font(.system(size: 44, weight: .light)).foregroundStyle(.tertiary).padding(.bottom, 6)
                 Text(model.addresses.isEmpty ? "没有连上网络" : "打开后，这里显示二维码").font(.headline)
-                Text(model.addresses.isEmpty ? "连上 WiFi 后，这里会自动恢复" : "关着的时候，平板访问不到这台 Mac").foregroundStyle(.secondary)
+                Text(model.addresses.isEmpty ? "连上 WiFi 后，这里会自动恢复" : "关着的时候，平板访问不到这台 Mac").foregroundStyle(Color.note)
                 if !model.isOn, !model.addresses.isEmpty {
                     Button("开启") { model.setSharing(true) }
                         .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 10).disabled(!model.canTurnOn)
@@ -242,9 +245,9 @@ private struct TransferRow: View {
                 HStack {
                     Text(item.name).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(result).monospacedDigit().foregroundStyle(item.state == .active ? .primary : .secondary)
+                    Text(result).monospacedDigit().foregroundStyle(item.state == .active ? Color.primary : Color.note)
                 }
-                Text(item.state == .broken ? "在平板上重新点下载就行 · \(item.ip)" : "平板 \(item.ip)").font(.caption).foregroundStyle(.secondary)
+                Text(item.state == .broken ? "在平板上重新点下载就行 · \(item.ip)" : "平板 \(item.ip)").font(.caption).foregroundStyle(Color.note)
                 if item.state == .active { ProgressView(value: item.fraction) }
             }
         }
@@ -271,7 +274,7 @@ private struct TransferRow: View {
 private struct DropHint: View {
     var body: some View {
         ZStack {
-            Rectangle().fill(.background.opacity(0.96)).ignoresSafeArea()
+            Rectangle().fill(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()
             RoundedRectangle(cornerRadius: 16).strokeBorder(.tint, style: .init(lineWidth: 2, dash: [8, 6])).padding(14)
             Text("松手就放进来").font(.title2.weight(.semibold))
         }
