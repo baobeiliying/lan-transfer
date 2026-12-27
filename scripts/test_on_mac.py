@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""在真的 Mac 上打开打包好的软件，走一遍全部流程并截图。只给自动编译用。"""
+import hashlib, os, shutil, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = ROOT / "dist/局域快传.app"
+OUT = ROOT / "dist/shots"; OUT.mkdir(parents=True, exist_ok=True)
+HOME = Path("/tmp/lt-home"); FILES = HOME / "files"
+APK = "A8_test_V1.0_fix.apk"; ODD = "测试 文件#1 100%&<b>.apk"
+fails = []
+
+def check(name, ok, extra=""):
+    print(("通过  " if ok else "失败  ") + name, extra, flush=True)
+    if not ok: fails.append(name)
+
+def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
+def osa(s):
+    r = sh("osascript", "-e", s)
+    if r.returncode: print("   osascript:", r.stderr.strip())
+    return r.stdout.strip() if r.returncode == 0 else None
+def running(): return sh("pgrep", "-x", "LanTransfer").returncode == 0
+def wait(f, s=12):
+    end = time.time() + s
+    while time.time() < end:
+        try:
+            if f(): return True
+        except Exception: pass
+        time.sleep(.25)
+    return False
+
+def launch(auto=False, dark=False):
+    a = ["open", "-n", "--env", f"LANTRANSFER_HOME={HOME}"]
+    if auto: a += ["--env", "LANTRANSFER_AUTOSTART=1"]
+    a.append(str(APP))
+    if dark: a += ["--args", "-AppleInterfaceStyle", "Dark"]
+    r = sh(*a); print("   open:", r.returncode, r.stderr.strip())
+    wait(running); time.sleep(2.5)
+    osa('tell application "System Events" to set frontmost of process "LanTransfer" to true'); time.sleep(.6)
+
+def quit_app():
+    sh("pkill", "-x", "LanTransfer"); wait(lambda: not running(), 5)
+
+def window_id():
+    code = '''import CoreGraphics
+for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] {
+  if (w[kCGWindowOwnerName as String] as? String ?? "").contains("局域快传") || (w[kCGWindowOwnerName as String] as? String) == "LanTransfer",
+     (w[kCGWindowLayer as String] as? Int) == 0 { print(w[kCGWindowNumber as String]!); break }
+}'''
+    p = Path("/tmp/wid.swift")
+    if not Path("/tmp/wid").exists():
+        p.write_text(code); print(sh("swiftc", str(p), "-o", "/tmp/wid").stderr[-500:])
+    return sh("/tmp/wid").stdout.strip()
+
+def shot(name):
+    w = window_id()
+    r = sh("screencapture", "-x", *(["-l", w] if w else []), str(OUT / f"{name}.png"))
+    print("   截图", name, "窗口", w or "没找到，截全屏", r.stderr.strip())
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); return s.getsockname()[0]
+IP = lan_ip(); print("本机地址", IP)
+def base(p=8000): return f"http://{IP}:{p}"
+def get(path, headers={}, p=8000, method="GET"):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base(p) + path, headers=headers, method=method), timeout=20) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e: return e.code, dict(e.headers), e.read()
+def up(p=8000):
+    try: return get("/rev", p=p)[0] == 200
+    except Exception: return False
+sha = lambda b: hashlib.sha1(b).hexdigest()
+
+shutil.rmtree(HOME, ignore_errors=True); FILES.mkdir(parents=True)
+data = os.urandom(48_600_000)
+src = Path("/tmp/lt-src"); shutil.rmtree(src, ignore_errors=True); src.mkdir()
+
+# 1 刚打开
+launch(); check("能打开", running()); shot("1_刚打开"); check("默认是关着的", not up())
+
+# 2 粘贴添加
+(src / "pasted.apk").write_bytes(b"p" * 5000)
+osa(f'set the clipboard to (POSIX file "{src}/pasted.apk")')
+osa('tell application "System Events" to keystroke "v" using command down')
+check("Command+V 粘贴添加", wait(lambda: (FILES / "pasted.apk").read_bytes() == b"p" * 5000, 6))
+check("原文件还在", (src / "pasted.apk").exists())
+quit_app(); (FILES / "pasted.apk").unlink(missing_ok=True)
+
+# 3 放好文件，关着
+(FILES / APK).write_bytes(data); launch(); shot("2_放入文件")
+clicked = osa('tell application "System Events" to tell process "LanTransfer" to click (first UI element of entire contents of window 1 whose role is "AXButton" and (title is "开启" or description is "开启" or name is "开启"))')
+opened = wait(up, 5)
+check("点“开启”能打开", opened, str(clicked)); quit_app(); check("退出后就访问不到", not up())
+
+# 4 打开后下载
+(FILES / ODD).write_bytes(b"x" * 7000); launch(auto=True)
+check("端口 8000 可以访问", wait(up)); time.sleep(1); shot("3_已开启")
+st, h, page = get("/"); page = page.decode()
+check("平板网页", st == 200 and APK in page and "测试 文件#1" in page and "<b>.apk" not in page)
+enc = lambda n: "/d/" + urllib.parse.quote(n)
+t0 = time.time(); st, h, b = get(enc(APK)); dt = time.time() - t0
+check("下载内容一致", st == 200 and sha(b) == sha(data), f"{len(b) / 1e6 / dt:.0f} MB/s")
+check("安装包类型和文件名", h.get("Content-Type") == "application/vnd.android.package-archive" and APK in h.get("Content-Disposition", ""), h.get("Content-Disposition"))
+st, h, b = get(enc(ODD)); check("中文和特殊符号文件名", st == 200 and b == b"x" * 7000, h.get("Content-Disposition"))
+st, h, b = get(enc(APK), {"Range": "bytes=18000000-"}); check("断点续传", st == 206 and b == data[18000000:], h.get("Content-Range"))
+st, h, b = get(enc(APK), {"Range": "bytes=100-199"}); check("分段下载", st == 206 and b == data[100:200])
+st, h, b = get(enc(APK), {"Range": "bytes=-50"}); check("取末尾一段", st == 206 and b == data[-50:])
+check("超出范围", get(enc(APK), {"Range": "bytes=99999999-"})[0] == 416)
+st, h, b = get(enc(APK), {"Range": "bytes=5-", "If-Range": '"old"'}); check("文件换过就从头下", st == 200 and len(b) == len(data))
+st, h, b = get(enc(APK), method="HEAD"); check("只问大小", st == 200 and b == b"" and h.get("Content-Length") == str(len(data)))
+check("不能读到别的文件", all(get(p)[0] == 404 for p in ["/d/..%2F..%2F..%2Fetc%2Fpasswd", "/d/%2Fetc%2Fpasswd", "/etc/passwd", "/d/.part-x", "/d/"]))
+ps = [subprocess.Popen(["curl", "-s", "-o", f"/tmp/par{i}", base() + enc(APK)]) for i in range(4)]; [p.wait() for p in ps]
+check("四台同时下载", all(sha(Path(f"/tmp/par{i}").read_bytes()) == sha(data) for i in range(4)))
+time.sleep(1); shot("4_下载完成")
+
+# 5 下载到一半
+quit_app(); launch(auto=True)
+check("马上重开，端口不变", wait(up))
+c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part", base() + enc(APK)])
+time.sleep(7); shot("5_正在传"); c.kill(); c.wait(); time.sleep(6); shot("6_中断")
+r = sh("curl", "-s", "-C", "-", "-o", "/tmp/part", base() + enc(APK)); check("中断后接着下", sha(Path("/tmp/part").read_bytes()) == sha(data)); time.sleep(1.2); shot("7_续传完成")
+
+# 6 深色
+quit_app(); launch(auto=True, dark=True); wait(up)
+c = subprocess.Popen(["curl", "-s", "--limit-rate", "4M", "-o", "/tmp/part2", base() + enc(APK)]); time.sleep(6); shot("8_深色模式")
+
+# 7 关窗口就停
+osa('tell application "System Events" to keystroke "w" using command down')
+check("关窗口后软件退出、传输停止", wait(lambda: not running(), 6) and not up()); c.wait()
+check("没下完的确实断了", Path("/tmp/part2").stat().st_size < len(data)); quit_app()
+
+# 8 端口被占
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 8000)); s.listen()
+launch(auto=True); check("8000 被占时换成 8001", wait(lambda: up(8001))); s.close(); quit_app()
+
+print("\n失败项：", fails or "无"); sys.exit(1 if fails else 0)

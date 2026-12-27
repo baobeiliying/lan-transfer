@@ -1,0 +1,25 @@
+name: 编译和测试
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: 系统信息
+        run: sw_vers; swift --version; system_profiler SPDisplaysDataType | grep -i resolution || true
+      - name: 编译打包
+        run: ./scripts/build.sh
+      - name: 实际运行测试
+        run: python3 scripts/test_on_mac.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lan-transfer
+          path: |
+            dist/lan-transfer.zip
+            dist/shots
