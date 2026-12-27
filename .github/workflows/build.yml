@@ -3,7 +3,7 @@ on:
   push:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: macos-26
@@ -16,10 +16,10 @@ jobs:
         run: ./scripts/build.sh
       - name: 实际运行测试
         run: python3 scripts/test_on_mac.py
-      - uses: actions/upload-artifact@v4
+      - name: 结果存成草稿（只有仓库主人看得到）
         if: always()
-        with:
-          name: lan-transfer
-          path: |
-            dist/lan-transfer.zip
-            dist/shots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && zip -qr shots.zip shots
+          gh release create "build-${{ github.run_number }}" --draft --title "自动编译 ${{ github.run_number }}" --notes "" lan-transfer.zip shots.zip

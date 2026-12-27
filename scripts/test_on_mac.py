@@ -88,9 +88,63 @@ quit_app(); (FILES / "pasted.apk").unlink(missing_ok=True)
 
 # 3 放好文件，关着
 (FILES / APK).write_bytes(data); launch(); shot("2_放入文件")
-clicked = osa('tell application "System Events" to tell process "LanTransfer" to click (first UI element of entire contents of window 1 whose role is "AXButton" and (title is "开启" or description is "开启" or name is "开启"))')
-opened = wait(up, 5)
-check("点“开启”能打开", opened, str(clicked)); quit_app(); check("退出后就访问不到", not up())
+def press(role, words=()):
+    """在窗口里找到控件并点一下，返回控件的状态值"""
+    cond = " or ".join(f'd contains "{w}"' for w in words) or "true"
+    return osa(f'''tell application "System Events" to tell process "LanTransfer"
+  repeat with e in (entire contents of window 1)
+    try
+      if role of e is "{role}" then
+        set d to ""
+        try
+          set d to d & (description of e)
+        end try
+        try
+          set d to d & (title of e)
+        end try
+        try
+          set d to d & (name of e)
+        end try
+        if {cond} then
+          click e
+          return "点了 " & d
+        end if
+      end if
+    end try
+  end repeat
+  return "没找到"
+end tell''')
+print("  ", press("AXButton", ["开启"])); check("点“开启”能打开", wait(up, 6)); time.sleep(.8)
+print("  ", press("AXCheckBox")); check("点开关能关闭", wait(lambda: not up(), 6)); time.sleep(.8)
+print("  ", press("AXCheckBox")); check("再点开关能打开", wait(up, 6)); time.sleep(.8)
+c = subprocess.Popen(["curl", "-s", "--limit-rate", "3M", "-o", "/tmp/part0", base() + "/d/" + APK]); time.sleep(3)
+print("  ", press("AXCheckBox")); time.sleep(1.5); check("下载中关闭会先问一句", up()); shot("9_下载中关闭"); c.kill(); c.wait()
+quit_app(); check("退出后就访问不到", not up())
+
+# 3b 从桌面拖文件进来
+desk = Path.home() / "Desktop/drag.apk"; desk.write_bytes(b"d" * 9000); (FILES / APK).unlink(); time.sleep(2)
+launch(); osa('tell application "System Events" to tell process "LanTransfer" to set position of window 1 to {60, 60}'); time.sleep(1)
+pos = osa('tell application "Finder" to get desktop position of file "drag.apk" of desktop'); print("   桌面图标位置", pos)
+if pos:
+    x, y = [int(v) for v in pos.split(",")]
+    Path("/tmp/drag.swift").write_text('''import CoreGraphics
+import Foundation
+let a = CommandLine.arguments.dropFirst().map { Double($0)! }
+func send(_ t: CGEventType, _ x: Double, _ y: Double) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(25000) }
+send(.mouseMoved, a[0], a[1]); usleep(300000); send(.leftMouseDown, a[0], a[1]); usleep(500000)
+for i in 1...60 { let f = Double(i) / 60; send(.leftMouseDragged, a[0] + (a[2] - a[0]) * f, a[1] + (a[3] - a[1]) * f) }
+if a.count > 4 { usleep(UInt32(a[4] * 1e6)) }
+send(.leftMouseDragged, a[2] + 2, a[3] + 2); usleep(400000); send(.leftMouseUp, a[2] + 2, a[3] + 2); usleep(500000)''')
+    print(sh("swiftc", "/tmp/drag.swift", "-o", "/tmp/drag").stderr[-300:])
+    for where, tx, ty in (("右边", 600, 350), ("左边栏", 180, 400)):
+        (FILES / "drag.apk").unlink(missing_ok=True)
+        d = subprocess.Popen(["/tmp/drag", str(x), str(y), str(tx), str(ty), "3"]); time.sleep(4.2)
+        sh("screencapture", "-x", str(OUT / f"10_拖到{where}.png")); d.wait()
+        check(f"从桌面拖到{where}", wait(lambda: (FILES / "drag.apk").read_bytes() == b"d" * 9000, 6)); time.sleep(1)
+        quit_app(); (FILES / "drag.apk").unlink(missing_ok=True); launch()
+        osa('tell application "System Events" to tell process "LanTransfer" to set position of window 1 to {60, 60}'); time.sleep(1)
+else: check("拿到桌面图标位置", False)
+quit_app(); desk.unlink(); (FILES / APK).write_bytes(data)
 
 # 4 打开后下载
 (FILES / ODD).write_bytes(b"x" * 7000); launch(auto=True)
